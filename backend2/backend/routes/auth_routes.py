@@ -8,7 +8,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 
 from database.db import db
-from models.patient import ArchivedPatient, DoctorAccess, Patient, PatientAccount, PatientInvite, utc_now
+from models.patient import DoctorAccess, Patient, PatientAccount, utc_now
 from models.user import LoginSession, User
 from utils.auth_utils import accessible_patient, digest, record_event, require_user, session_token
 from utils.response_utils import json_object, text_field
@@ -57,16 +57,35 @@ def get_session():
     return session_payload(g.user)
 
 
+@auth_bp.post("/register-doctor")
+def register_doctor():
+    username, email, password = account_values(json_object())
+    user = User(username=username, email=email, role="doctor")
+    user.set_password(password)
+    db.session.add(user)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        abort(409, "That username or email is already in use.")
+    return begin_session(user), 201
+
+
 @auth_bp.post("/login")
 def login():
     payload = json_object()
+    role = payload.get("role")
+    if "role" in payload and role not in ("patient", "doctor"):
+        abort(400, "Choose Patient or Doctor to sign in.")
+
     username = text_field(payload, "username", "Username", 80)
     password = payload.get("password")
+    invalid_login = "Check your username, password, and selected account type."
     if not isinstance(password, str) or not 0 < len(password.encode("utf-8")) <= 72:
-        abort(401, "Invalid username or password.")
+        abort(401, invalid_login)
     user = User.query.filter(db.func.lower(User.username) == username.lower()).first()
-    if not user or not user.check_password(password):
-        abort(401, "Invalid username or password.")
+    if not user or (role is not None and user.role != role) or not user.check_password(password):
+        abort(401, invalid_login)
     return begin_session(user)
 
 
@@ -77,48 +96,26 @@ def logout():
     return session_payload(None)
 
 
-@auth_bp.post("/invite/<int:patient_id>")
+@auth_bp.post("/patient-accounts/<int:patient_id>")
 @require_user("doctor")
-def issue_invite(patient_id):
+def create_patient_account(patient_id):
     accessible_patient(patient_id)
     if db.session.get(PatientAccount, patient_id):
         abort(409, "This record already has a linked patient account.")
-    code = token_urlsafe(24)
-    invite = PatientInvite(patient_id=patient_id, digest=digest(code), expires_at=utc_now() + timedelta(days=1))
-    db.session.merge(invite)
-    record_event(patient_id, "invite_issued")
-    db.session.commit()
-    return {"code": code}, 201
 
-
-@auth_bp.post("/activate")
-def activate():
-    payload = json_object()
-    code = text_field(payload, "code", "Invitation code", 100)
-    username, email, password = account_values(payload)
-    invite = PatientInvite.query.filter_by(digest=digest(code)).first()
-    if not invite or invite.expires_at <= utc_now() or db.session.get(ArchivedPatient, invite.patient_id):
-        abort(400, "This invitation is invalid or expired.")
-
-    patient_id = invite.patient_id
-    deleted = db.session.execute(delete(PatientInvite).where(
-        PatientInvite.patient_id == patient_id, PatientInvite.digest == digest(code),
-        PatientInvite.expires_at > utc_now(),
-    ))
-    if deleted.rowcount != 1:
-        abort(400, "This invitation has already been used.")
-
+    username, email, password = account_values(json_object())
     user = User(username=username, email=email, role="patient")
     user.set_password(password)
     try:
         db.session.add(user)
         db.session.flush()
         db.session.add(PatientAccount(patient_id=patient_id, user_id=user.id))
+        record_event(patient_id, "patient_account_created")
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         abort(409, "The username, email, or patient account is already in use.")
-    return begin_session(user), 201
+    return {"username": user.username}, 201
 
 
 def register_auth_commands(app):

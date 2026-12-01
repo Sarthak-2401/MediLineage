@@ -2,6 +2,14 @@ from datetime import datetime, timezone
 
 from database.db import db
 
+MEASUREMENTS = {
+    "glucose": ("Glucose", 1000),
+    "blood_pressure": ("Diastolic blood pressure", 250),
+    "insulin": ("Insulin", 2000),
+    "bmi": ("BMI", 150),
+    "skin_thickness": ("Skin thickness", 150),
+}
+
 
 def utc_now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -33,12 +41,12 @@ class DoctorAccess(db.Model):
 class PatientAccount(db.Model):
     patient_id = db.Column(db.Integer, db.ForeignKey("patients.id"), primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, unique=True)
+    user = db.relationship("User")
 
 
-class PatientInvite(db.Model):
+class PatientReviewId(db.Model):
     patient_id = db.Column(db.Integer, db.ForeignKey("patients.id"), primary_key=True)
-    digest = db.Column(db.String(64), nullable=False, unique=True)
-    expires_at = db.Column(db.DateTime, nullable=False)
+    value = db.Column(db.String(35), nullable=False, unique=True)
 
 
 class ArchivedPatient(db.Model):

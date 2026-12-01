@@ -1,3 +1,10 @@
 Flask>=3.1.2,<4
 Flask-SQLAlchemy>=3.1.1,<4
 Flask-Bcrypt>=1.0.1,<2
+tensorflow==2.20.0
+keras==3.11.3
+numpy==2.3.2
+protobuf>=5.28,<7
+scikit-learn==1.7.1
+joblib>=1.5.1,<2
+pandas>=2.3.2,<3

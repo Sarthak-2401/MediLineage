@@ -52,7 +52,10 @@ export default function Patients() {
     <>
       <header className="page-heading">
         <div><h1>Patients</h1><p>Find and manage the records assigned to you.</p></div>
-        <Link to="/patients/new" className="button primary"><PlusIcon aria-hidden="true" /> Add patient</Link>
+        <div className="actions">
+          <Link to="/patients/review" className="button secondary">Review by patient ID</Link>
+          <Link to="/patients/new" className="button primary"><PlusIcon aria-hidden="true" /> Add patient</Link>
+        </div>
       </header>
       <div className="directory-options">
         <label className="checkbox-label"><input type="checkbox" checked={includeArchived}

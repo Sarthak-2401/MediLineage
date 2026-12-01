@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from warnings import catch_warnings, simplefilter
 
 from flask_bcrypt import generate_password_hash
 from sqlalchemy.pool import NullPool
@@ -11,6 +12,7 @@ from app import create_app
 from database.db import db
 from models.user import User
 from services.clinvar import ClinVarUnavailable, VariantNotFound, parse_record
+from services.ml_model import load_pipeline
 
 
 def evidence_xml(variation_id, review, classification):
@@ -65,9 +67,10 @@ class Client:
             self.token = response.json["csrf_token"]
         return response
 
-    def login(self, username):
-        response = self.call("POST", "/auth/login", {"username": username, "password": PASSWORD})
+    def login(self, username, role="doctor"):
+        response = self.call("POST", "/auth/login", {"username": username, "password": PASSWORD, "role": role})
         assert response.status_code == 200, response.json
+        assert response.json["user"]["role"] == role, response.json
 
     def add_patient(self, **changes):
         response = self.call("POST", "/patients", {**PROFILE, **changes})
@@ -104,18 +107,69 @@ class PatientWorkflowTests(unittest.TestCase):
         self.doctor = Client(self.app)
         self.doctor.login("doctor1")
 
-    def activate(self, patient_id, username):
-        invitation = self.doctor.call("POST", f"/auth/invite/{patient_id}")
-        self.assertEqual(invitation.status_code, 201)
-        code = invitation.json["code"]
-        account = Client(self.app)
-        response = account.call("POST", "/auth/activate", {
-            "code": code, "username": username, "email": username + "@example.test", "password": PASSWORD,
+    def create_patient_login(self, patient_id, username):
+        response = self.doctor.call("POST", f"/auth/patient-accounts/{patient_id}", {
+            "username": username, "email": username + "@example.test", "password": PASSWORD,
             "role": "doctor",
         })
         self.assertEqual(response.status_code, 201, response.json)
-        self.assertEqual(response.json["user"]["role"], "patient")
-        return account, code
+        self.assertEqual(response.json, {"username": username})
+        account = Client(self.app)
+        account.login(username, "patient")
+        return account
+
+    def test_original_diabetes_model_saves_prediction_and_inputs(self):
+        patient_id = self.doctor.add_patient()
+        readings = {"glucose": 120, "blood_pressure": 70, "skin_thickness": 20, "insulin": 80, "bmi": 25}
+        row = self.doctor.call("POST", f"/patients/{patient_id}/measurements", {
+            **readings, "measured_on": "2025-08-25",
+        })
+        self.assertEqual(row.status_code, 201, row.json)
+        measurement_id = row.json["measurement"]["id"]
+
+        result = self.doctor.call("POST", "/analysis/diabetes", {
+            "patient_id": patient_id, "measurement_id": measurement_id, "age": 35,
+        })
+        self.assertEqual(result.status_code, 201, result.json)
+        prediction = result.json["prediction"]
+        scaler, model = load_pipeline()
+        with catch_warnings():
+            simplefilter("ignore", UserWarning)
+            legacy_input = scaler.transform([[120, 70, 20, 80, 25, 35]])
+        legacy_score = float(model.predict(legacy_input, verbose=0)[0][0]) * 100
+        self.assertAlmostEqual(prediction["probability"], legacy_score, places=4)
+        self.assertEqual(prediction["outcome"], int(legacy_score > 50))
+        self.assertEqual(prediction["model"], "diabetes_model.keras")
+        self.assertEqual(prediction["inputs"], {**readings, "age": 35})
+        self.assertEqual(prediction["measured_on"], "2025-08-25")
+
+        self.create_patient_login(patient_id, "diabetes_patient")
+        restarted = Client(create_app(self.config))
+        restarted.login("diabetes_patient", "patient")
+        record = restarted.call("GET", "/patients/me").json["patient"]
+        self.assertEqual(record["diabetes_predictions"], [prediction])
+        self.assertEqual(record["assessments"], [])
+        self.assertEqual(restarted.call("POST", "/analysis/diabetes", {
+            "patient_id": patient_id, "measurement_id": measurement_id, "age": 35,
+        }).status_code, 403)
+
+    def test_diabetes_prediction_requires_complete_owned_measurement(self):
+        patient_id = self.doctor.add_patient()
+        other_id = self.doctor.add_patient(name="Another Example")
+        partial = self.doctor.call("POST", f"/patients/{patient_id}/measurements", {
+            "measured_on": "2025-08-25", "glucose": 120,
+        }).json["measurement"]
+        payload = {"patient_id": patient_id, "measurement_id": partial["id"], "age": 35}
+
+        incomplete = self.doctor.call("POST", "/analysis/diabetes", payload)
+        self.assertEqual(incomplete.status_code, 422)
+        self.assertIn("Skin thickness", incomplete.json["error"])
+        self.assertEqual(self.doctor.call("POST", "/analysis/diabetes", {**payload, "patient_id": other_id}).status_code, 404)
+        other_doctor = Client(self.app)
+        other_doctor.login("doctor2")
+        self.assertEqual(other_doctor.call("POST", "/analysis/diabetes", payload).status_code, 404)
+        record = self.doctor.call("GET", f"/patients/{patient_id}").json["patient"]
+        self.assertEqual(record["diabetes_predictions"], [])
 
     def test_patient_crud_validation_and_archive(self):
         patient_id = self.doctor.add_patient(age=0)
@@ -132,8 +186,8 @@ class PatientWorkflowTests(unittest.TestCase):
     def test_doctor_and_patient_access_and_logout_revocation(self):
         own = self.doctor.add_patient()
         other = self.doctor.add_patient(name="Other Example")
-        account, code = self.activate(own, "patient1")
-        second, _ = self.activate(other, "patient2")
+        account = self.create_patient_login(own, "patient1")
+        second = self.create_patient_login(other, "patient2")
         another_doctor = Client(self.app)
         another_doctor.login("doctor2")
         self.assertEqual(another_doctor.call("GET", "/patients").json["patients"], [])
@@ -143,15 +197,97 @@ class PatientWorkflowTests(unittest.TestCase):
         self.assertEqual(second.call("GET", "/patients/me").json["patient"]["id"], other)
         self.assertEqual(second.call("GET", f"/patients/{own}").status_code, 403)
         self.assertEqual(account.call("PUT", f"/patients/{own}", PROFILE).status_code, 403)
-        self.assertEqual(account.call("POST", "/auth/activate", {
-            "code": code, "username": "duplicate", "email": "duplicate@example.test", "password": PASSWORD,
-        }).status_code, 400)
+        self.assertEqual(account.call("GET", "/patients").status_code, 403)
+        self.assertEqual(account.call("POST", f"/auth/patient-accounts/{other}").status_code, 403)
 
         cookie = account.client.get_cookie("session").value
         self.assertEqual(account.call("POST", "/auth/logout").status_code, 200)
         replay = self.app.test_client()
         replay.set_cookie("session", cookie)
         self.assertEqual(replay.get("/api/patients/me").status_code, 401)
+
+    def test_login_role_matches_the_account(self):
+        patient_id = self.doctor.add_patient()
+        self.create_patient_login(patient_id, "patient1")
+        visitor = Client(self.app)
+        for username, role in (("doctor1", "patient"), ("patient1", "doctor")):
+            response = visitor.call("POST", "/auth/login", {"username": username, "password": PASSWORD, "role": role})
+            self.assertEqual(response.status_code, 401)
+            self.assertIsNone(visitor.call("GET", "/auth/session").json["user"])
+        visitor.login("patient1", "patient")
+        self.assertEqual(visitor.call("GET", "/patients/me").json["patient"]["id"], patient_id)
+
+    def test_doctor_registration_signs_in_without_existing_record_access(self):
+        patient_id = self.doctor.add_patient()
+        visitor = Client(self.app)
+        credentials = {"username": "NewDoctor", "email": "new@example.test", "password": PASSWORD, "role": "patient"}
+        response = visitor.call("POST", "/auth/register-doctor", credentials)
+        self.assertEqual(response.status_code, 201, response.json)
+        self.assertEqual(response.json["user"]["username"], "newdoctor")
+        self.assertEqual(response.json["user"]["role"], "doctor")
+        self.assertEqual(visitor.call("GET", "/patients").json["patients"], [])
+        self.assertEqual(visitor.call("GET", f"/patients/{patient_id}").status_code, 404)
+        self.assertEqual(visitor.call("POST", "/auth/logout").status_code, 200)
+        self.assertEqual(visitor.call("POST", "/auth/register-doctor", credentials).status_code, 409)
+        visitor.login("newdoctor")
+
+    def test_shared_review_id_allows_only_read_only_doctor_access(self):
+        patient_id = self.doctor.add_patient()
+        path = f"/patients/{patient_id}"
+        patient = self.create_patient_login(patient_id, "patient1")
+        colleague = Client(self.app)
+        colleague.login("doctor2")
+        issued = self.doctor.call("POST", path + "/review-id")
+        self.assertEqual(issued.status_code, 201, issued.json)
+        review_id = issued.json["review_id"]
+        self.assertRegex(review_id, r"^ML-[0-9a-f]{32}$")
+        self.assertEqual(self.doctor.call("GET", path).json["patient"]["review_id"], review_id)
+        self.assertEqual(self.doctor.call("POST", path + "/review-id").json["review_id"], review_id)
+        self.assertNotIn("review_id", patient.call("GET", "/patients/me").json["patient"])
+
+        self.assertEqual(patient.call("POST", "/patients/review", {"review_id": review_id}).status_code, 403)
+        self.assertEqual(colleague.call("POST", "/patients/review", {"review_id": str(patient_id)}).status_code, 400)
+        response = colleague.call("POST", "/patients/review", {"review_id": review_id.upper()})
+        self.assertEqual(response.status_code, 200, response.json)
+        record = response.json["patient"]
+        self.assertEqual(record["name"], PROFILE["name"])
+        self.assertNotIn("review_id", record)
+        self.assertNotIn("patient_username", record)
+        self.assertEqual(colleague.call("GET", path).status_code, 404)
+        self.assertEqual(colleague.call("PUT", path, PROFILE).status_code, 404)
+        self.assertEqual(colleague.call("POST", f"/auth/patient-accounts/{patient_id}").status_code, 404)
+        self.assertEqual(colleague.call("DELETE", path + "/review-id").status_code, 404)
+
+    def test_disabling_sharing_or_archiving_revokes_the_review_id(self):
+        patient_id = self.doctor.add_patient()
+        path = f"/patients/{patient_id}"
+        colleague = Client(self.app)
+        colleague.login("doctor2")
+        old_id = self.doctor.call("POST", path + "/review-id").json["review_id"]
+        self.assertEqual(self.doctor.call("DELETE", path + "/review-id").status_code, 200)
+        self.assertEqual(colleague.call("POST", "/patients/review", {"review_id": old_id}).status_code, 404)
+        new_id = self.doctor.call("POST", path + "/review-id").json["review_id"]
+        self.assertNotEqual(old_id, new_id)
+        self.assertEqual(self.doctor.call("DELETE", path).status_code, 200)
+        self.assertEqual(self.doctor.call("POST", path + "/restore").status_code, 200)
+        self.assertEqual(colleague.call("POST", "/patients/review", {"review_id": new_id}).status_code, 404)
+
+    def test_patient_login_setup_requires_assigned_doctor_and_links_one_account(self):
+        patient_id = self.doctor.add_patient()
+        path = f"/auth/patient-accounts/{patient_id}"
+        credentials = {"username": "patient1", "email": "patient1@example.test", "password": PASSWORD}
+        visitor = Client(self.app)
+        another_doctor = Client(self.app)
+        another_doctor.login("doctor2")
+        self.assertEqual(visitor.call("POST", path, credentials).status_code, 401)
+        self.assertEqual(another_doctor.call("POST", path, credentials).status_code, 404)
+        self.assertEqual(self.doctor.call("POST", path, credentials).status_code, 201)
+        self.assertEqual(self.doctor.call("POST", path, credentials).status_code, 409)
+        self.assertEqual(self.doctor.call("GET", "/auth/session").json["user"]["role"], "doctor")
+        record = self.doctor.call("GET", f"/patients/{patient_id}").json["patient"]
+        self.assertEqual(record["patient_username"], "patient1")
+        self.assertEqual(visitor.call("POST", "/auth/activate", credentials).status_code, 404)
+        self.assertEqual(self.doctor.call("POST", f"/auth/invite/{patient_id}").status_code, 404)
 
     def test_csrf_is_required(self):
         self.assertEqual(self.doctor.client.post("/api/patients", json=PROFILE).status_code, 403)
@@ -181,11 +317,11 @@ class PatientWorkflowTests(unittest.TestCase):
         self.assertEqual(snapshot["findings"][0]["evidence"]["condition_reviews"][0]["classifications"], ["risk factor"])
         variant_id = variant.json["variant"]["id"]
         self.assertEqual(self.doctor.call("DELETE", f"/variants/{variant_id}").status_code, 200)
-        self.activate(patient_id, "patient1")
+        self.create_patient_login(patient_id, "patient1")
 
         restarted = create_app(self.config)
         patient = Client(restarted)
-        patient.login("patient1")
+        patient.login("patient1", "patient")
         record = patient.call("GET", "/patients/me").json["patient"]
         self.assertEqual(record["assessments"][0], snapshot)
         self.assertEqual(record["measurements"][0]["values"]["glucose"], 113)

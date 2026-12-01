@@ -2,12 +2,13 @@ import ChartCard from "../components/UI/ChartCard";
 import { ErrorMessage, Loading } from "../components/UI/Feedback";
 import PatientCard from "../components/Patient/PatientCard";
 import { usePatientList } from "../store/hooks";
+import { geneticReviewLabel } from "../utils/geneticReview";
 
 const categories = [
-  { id: "finding", name: "Pathogenic finding", tone: "indigo" },
-  { id: "uncertain", name: "Needs review", tone: "blue" },
-  { id: "benign", name: "Benign classifications", tone: "green" },
-  { id: null, name: "Awaiting review", tone: "slate" },
+  { id: "finding", tone: "indigo" },
+  { id: "uncertain", tone: "blue" },
+  { id: "benign", tone: "green" },
+  { id: null, tone: "slate" },
 ];
 
 export default function Analytics() {
@@ -22,7 +23,8 @@ export default function Analytics() {
       {!loading && !error && <>
         <ChartCard title="Genetic assessment overview">
           <div className="bars">
-            {categories.map(({ id, name, tone }) => {
+            {categories.map(({ id, tone }) => {
+              const name = geneticReviewLabel(id);
               const count = patients.filter((patient) => patient.assessment_status === id).length;
               const share = patients.length ? 100 * count / patients.length : 0;
               return <div className="bar-row" key={name}>

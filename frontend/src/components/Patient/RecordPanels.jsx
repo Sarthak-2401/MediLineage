@@ -3,11 +3,18 @@ import { ArrowTopRightOnSquareIcon, ClipboardDocumentListIcon, FingerPrintIcon, 
 import { EmptyState, ErrorMessage } from "../UI/Feedback";
 import { useAction } from "../../utils/actions";
 import { request } from "../../utils/api";
+import { geneticReviewLabel } from "../../utils/geneticReview";
 
-const statusLabels = {
-  finding: "Pathogenic finding",
-  uncertain: "Needs review",
-  benign: "Benign classifications",
+const reviewSummaries = {
+  finding: "At least one of the DNA changes checked may contribute to a health condition.",
+  uncertain: "There isn’t enough clear information to tell what at least one of the checked DNA changes means for health.",
+  benign: "All the DNA changes checked in this review are considered harmless or likely harmless.",
+};
+
+const changeSummaries = {
+  finding: "This change may contribute to a health condition.",
+  uncertain: "There isn’t enough clear information to say what this change means for health.",
+  benign: "This change is considered harmless or likely harmless.",
 };
 const measurements = [
   ["glucose", "Glucose", "mg/dL", 1000],
@@ -26,11 +33,26 @@ function displayDate(value) {
   return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" }).format(date);
 }
 
+const reviewTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
 export function AssessmentBadge({ status }) {
-  return <span className={"status-badge " + (status || "pending")}>{statusLabels[status] || "Awaiting review"}</span>;
+  return <span className={"status-badge " + (status || "pending")}>{geneticReviewLabel(status)}</span>;
 }
 
-export function MeasurementsPanel({ patient, onChange, readOnly }) {
+function supportsDiabetesPrediction(row) {
+  return measurements.every(([key]) => Number.isFinite(row.values[key]));
+}
+
+function MeasurementValues({ values }) {
+  return (
+    <dl className="measurements-list">
+      {measurements.map(([key, label, unit]) => <div key={key}><dt>{label}</dt>
+        <dd>{values[key] != null ? values[key] + " " + unit : "Not recorded"}</dd></div>)}
+    </dl>
+  );
+}
+
+export function MeasurementsPanel({ patient, onChange, readOnly, onPredict }) {
   const action = useAction();
 
   function submit(event) {
@@ -73,15 +95,99 @@ export function MeasurementsPanel({ patient, onChange, readOnly }) {
           <div className="panel-stack">
             {patient.measurements.map((row) => (
               <article className="inner-card" key={row.id}>
-                <h3>{displayDate(row.measured_on)}</h3>
-                <dl className="measurements-list">
-                  {measurements.map(([key, label, unit]) => <div key={key}><dt>{label}</dt>
-                    <dd>{row.values[key] != null ? row.values[key] + " " + unit : "Not recorded"}</dd></div>)}
-                </dl>
+                <header className="section-head">
+                  <h3>{displayDate(row.measured_on)}</h3>
+                  {!readOnly && supportsDiabetesPrediction(row) && (
+                    <button className="button secondary compact" onClick={() => onPredict(row.id)}>
+                      Use for diabetes prediction
+                    </button>
+                  )}
+                </header>
+                <MeasurementValues values={row.values} />
               </article>
             ))}
           </div>
         ) : <EmptyState icon={ClipboardDocumentListIcon} title="No measurements recorded" />}
+      </section>
+    </div>
+  );
+}
+
+export function DiabetesPredictionPanel({ patient, onChange, readOnly, initialMeasurementId, onAddMeasurements }) {
+  const action = useAction();
+  const complete = patient.measurements.filter(supportsDiabetesPrediction);
+  const [measurementId, setMeasurementId] = useState(Number(initialMeasurementId));
+  const selected = complete.find((row) => row.id === measurementId) || complete[0];
+
+  function submit(event) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const body = { patient_id: patient.id, measurement_id: selected.id, age: Number(values.get("age")) };
+    action.run(async () => {
+      const { prediction } = await request("/analysis/diabetes", { method: "POST", body });
+      onChange((record) => ({ ...record, diabetes_predictions: [prediction, ...record.diabetes_predictions] }));
+    });
+  }
+
+  return (
+    <div className="panel-stack">
+      {!readOnly && <section className="surface">
+        <div>
+          <h2>Diabetes prediction</h2>
+          <p className="muted">Run the original diabetes model using five readings from one measurement set and the patient's age on that date.</p>
+        </div>
+        {selected ? (
+          <form className="form-stack" onSubmit={submit}>
+            <div className="form-grid">
+              <label>Measurement set
+                <select value={selected.id} disabled={action.busy} onChange={(event) => setMeasurementId(Number(event.target.value))}>
+                  {complete.map((row) => <option key={row.id} value={row.id}>{displayDate(row.measured_on)} · Set #{row.id}</option>)}
+                </select>
+              </label>
+              <label>Age at measurement
+                <input name="age" type="number" min={0} max={130} required defaultValue={patient.age} disabled={action.busy} />
+              </label>
+            </div>
+            <div className="inner-card"><MeasurementValues values={selected.values} /></div>
+            <ErrorMessage message={action.error} />
+            <div><button className="button primary" disabled={action.busy}>
+              {action.busy ? "Running prediction…" : "Run and save prediction"}
+            </button></div>
+          </form>
+        ) : (
+          <EmptyState icon={ClipboardDocumentListIcon} title="A complete measurement set is needed"
+            description="Save glucose, diastolic blood pressure, skin thickness, insulin, and BMI together.">
+            <button className="button secondary" onClick={onAddMeasurements}>Add measurements</button>
+          </EmptyState>
+        )}
+      </section>}
+      <section className="surface">
+        <h2>Diabetes prediction history</h2>
+        {patient.diabetes_predictions.length ? (
+          <>
+            <p className="clinical-note">The percentage is the model’s score. Clinical tests are needed to confirm whether the patient has diabetes.</p>
+            <div className="panel-stack">
+              {patient.diabetes_predictions.map((prediction) => (
+                <details className="assessment" key={prediction.id}>
+                  <summary>
+                    <span>
+                      <strong>{prediction.outcome === 1 ? "Model suggests diabetes" : "Model suggests no diabetes"}</strong>
+                      <small>Saved {displayDate(prediction.created_at)}</small>
+                    </span>
+                    <span className={"status-badge prediction-score " + (prediction.outcome === 1 ? "finding" : "pending")}>
+                      <strong>{prediction.probability.toFixed(2)}%</strong>
+                      <small>Diabetes model score</small>
+                    </span>
+                  </summary>
+                  <div className="assessment-body">
+                    <p className="muted">Measured {displayDate(prediction.measured_on)} · Age {prediction.inputs.age} · {prediction.model}</p>
+                    <MeasurementValues values={prediction.inputs} />
+                  </div>
+                </details>
+              ))}
+            </div>
+          </>
+        ) : <EmptyState icon={ClipboardDocumentListIcon} title="No diabetes predictions saved yet" />}
       </section>
     </div>
   );
@@ -313,7 +419,7 @@ export function AssessmentPanel({ patient, onChange, readOnly, onAddVariant }) {
       <section className="surface">
         <div className="section-head">
           <div><h2>Genetic review</h2>
-            <p className="muted">Reviews summarize the ClinVar evidence for the variants on this record.</p></div>
+            <p className="muted">See what’s known about the DNA changes saved on this record.</p></div>
           {!readOnly && (patient.variants.length
             ? <button className="button primary" disabled={action.busy} onClick={() => action.run(async () => {
               const { assessment } = await request("/analysis/predict", { method: "POST", body: { patient_id: patient.id } });
@@ -321,8 +427,8 @@ export function AssessmentPanel({ patient, onChange, readOnly, onAddVariant }) {
             })}>{action.busy ? "Reviewing…" : "Run genetic review"}</button>
             : <button className="button secondary" onClick={onAddVariant}>Add a variant</button>)}
         </div>
-        <p className="clinical-note">Variant classifications support review with a genetics professional. Individual disease risk and diagnosis require clinical evaluation.</p>
-        {changed && <p className="clinical-note" role="status">Variants have changed since the latest saved review.</p>}
+        <p className="clinical-note">A doctor can explain what these findings mean for the patient’s health.</p>
+        {changed && <p className="clinical-note" role="status">The DNA changes on this record have changed since the last review.</p>}
         <ErrorMessage message={action.error} />
       </section>
       <section className="surface">
@@ -330,23 +436,35 @@ export function AssessmentPanel({ patient, onChange, readOnly, onAddVariant }) {
         {patient.assessments.length ? <div className="panel-stack">
           {patient.assessments.map((result, index) => (
             <details className="assessment" key={result.id} open={index === 0 ? true : undefined}>
-              <summary><span><strong>{displayDate(result.created_at)}</strong>
-                <small>{result.findings.length} {result.findings.length === 1 ? "variant" : "variants"} reviewed</small></span>
+              <summary><span><strong>
+                <time dateTime={result.created_at}>{reviewTimeFormat.format(new Date(result.created_at))}</time>
+              </strong>
+                <small>{result.findings.length} {result.findings.length === 1 ? "DNA change" : "DNA changes"} checked</small></span>
                 <AssessmentBadge status={result.status} /></summary>
               <div className="assessment-body">
-                {result.findings.map((finding) => (
-                  <div className="inner-card" key={finding.id}>
-                    <div className="section-head"><AssessmentBadge status={finding.status} />
-                      {finding.zygosity && <span className="muted">{finding.zygosity}</span>}</div>
-                    <p className="finding-reason">{finding.reason}</p>
-                    {finding.evidence ? <Evidence evidence={finding.evidence} /> : <h3>{finding.gene} · {finding.mutation}</h3>}
-                  </div>
+                <p className="clinical-note">
+                  {reviewSummaries[result.status]}
+                  {result.status === "finding" && result.counts?.uncertain > 0 && " Some changes still need more information."}
+                </p>
+                {result.findings.map((finding, position) => (
+                  <article className="inner-card" key={finding.id}>
+                    <h3>DNA change {position + 1}</h3>
+                    <p className="finding-reason">{changeSummaries[finding.status]}</p>
+                    <details className="review-source">
+                      <summary>View source details</summary>
+                      <div className="review-source-content">
+                        {finding.zygosity && <p className="muted">Zygosity · {finding.zygosity}</p>}
+                        <p className="muted">{finding.reason}</p>
+                        {finding.evidence ? <Evidence evidence={finding.evidence} /> : <h3>{finding.gene} · {finding.mutation}</h3>}
+                      </div>
+                    </details>
+                  </article>
                 ))}
               </div>
             </details>
           ))}
         </div> : <EmptyState icon={FingerPrintIcon} title="No reviews saved yet"
-          description={readOnly ? "A saved review from your doctor will appear here." : "Run a review after recording variants from a lab report."} />}
+          description={readOnly ? "A saved review from your doctor will appear here." : "Save a DNA change from a lab report to run a review."} />}
       </section>
     </div>
   );

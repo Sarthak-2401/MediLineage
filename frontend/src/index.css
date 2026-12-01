@@ -101,6 +101,9 @@ a.record-item:hover { border-color: #a6c5fb; background: #f3f7ff; }
 .status-badge.finding { background: #e0e7ff; color: #3730a3; }
 .status-badge.uncertain { background: #fff2d1; color: #88480c; }
 .status-badge.benign { background: #dcfce7; color: #166534; }
+.prediction-score { flex: none; flex-direction: column; align-items: flex-end; gap: 1px; padding: 6px 9px; border-radius: 8px; }
+.prediction-score strong { font-size: 1.1rem; }
+.prediction-score small { color: inherit; }
 .search-field { display: flex; align-items: center; gap: 9px; max-width: 440px; border: 1px solid #ccd9e9; border-radius: 9px; padding: 0 11px; color: #53647c; }
 .search-field svg { width: 19px; height: 19px; flex: none; }
 .search-field input { border: 0; flex: 1; }
@@ -121,13 +124,12 @@ a.record-item:hover { border-color: #a6c5fb; background: #f3f7ff; }
 .detail-grid dt, .measurements-list dt { font-size: .79rem; font-weight: 630; }
 .detail-grid dd, .measurements-list dd { margin-top: 4px; font-weight: 600; font-size: .9rem; overflow-wrap: anywhere; }
 .detail-wide { grid-column: 1 / -1; }
-.form-stack label, .inline-form label, .invite-code { display: grid; gap: 5px; font-size: .86rem; font-weight: 650; min-width: 0; }
+.form-stack label, .inline-form label { display: grid; gap: 5px; font-size: .86rem; font-weight: 650; min-width: 0; }
 input:not([type="checkbox"]), select, textarea { min-width: 0; width: 100%; min-height: 42px; color: var(--ink); padding: 8px 10px; border: 1px solid #ccd9e9; border-radius: 8px; background: #fff; }
 .search-field input { border: 0; }
 textarea { resize: vertical; }
 input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--blue); flex: none; }
 .checkbox-label, .form-stack .checkbox-label { display: flex; align-items: center; gap: 8px; font-size: .85rem; line-height: 1.25; font-weight: 620; color: #41536e; cursor: pointer; }
-.invite-code small { font-weight: 500; }
 .inline-form { display: flex; gap: 9px; flex-wrap: wrap; align-items: end; }
 .inline-form input, .inline-form select { min-width: min(202px, 100%); }
 .inner-card { display: grid; gap: 11px; min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: #fbfdff; }
@@ -153,6 +155,8 @@ input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--blue); f
 .assessment > summary small { font-size: .78rem; }
 .assessment-body { display: grid; gap: 9px; padding: 12px; }
 .finding-reason { color: #435773; font-size: .88rem; }
+.review-source > summary { color: var(--blue-dark); cursor: pointer; font-size: .85rem; font-weight: 650; }
+.review-source-content { display: grid; gap: 8px; margin-top: 9px; }
 .bars { display: grid; gap: 16px; }
 .bar-row { display: grid; grid-template-columns: minmax(145px, 1fr) 30px minmax(100px, 3fr); align-items: center; gap: 10px; }
 .bar-row span { font-size: .89rem; }
@@ -179,10 +183,16 @@ input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--blue); f
 .login-content { display: grid; align-items: center; justify-items: center; padding: 29px 18px; }
 .login-card { display: grid; width: min(100%, 443px); gap: 13px; padding: clamp(20px, 4vw, 35px); background: white; border: 1px solid #e2eaf5; border-radius: 20px; box-shadow: 0 14px 36px #1e3a8218; }
 .login-card h2 { font-size: 1.45rem; }
-.login-switch { display: grid; grid-template-columns: 1fr 1fr; padding: 4px; background: #edf2fb; border-radius: 10px; gap: 3px; margin-bottom: 5px; }
+.login-switch { display: grid; grid-template-columns: 1fr 1fr; position: relative; isolation: isolate; padding: 4px; background: #edf2fb; border-radius: 10px; margin-bottom: 5px; }
+.login-switch::before { content: ""; position: absolute; z-index: -1; inset: 4px auto 4px 4px; width: calc(50% - 4px); border-radius: 8px; background: white; box-shadow: 0 1px 5px #1e3a8217; transform: translateX(0); transition: transform .22s ease; pointer-events: none; }
+.login-switch[data-role="doctor"]::before { transform: translateX(100%); }
 .login-switch button { min-height: 40px; border-radius: 8px; color: #425573; font-weight: 710; font-size: .87rem; }
-.login-switch button[aria-pressed="true"] { background: white; color: var(--blue-dark); box-shadow: 0 1px 5px #1e3a8217; }
+.login-switch button[aria-pressed="true"] { color: var(--blue-dark); }
 .login-submit { justify-content: space-between; margin-top: 3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .login-switch::before { transition: none; }
+}
 
 @media (max-width: 1020px) {
   .app-shell { grid-template-columns: 207px minmax(0, 1fr); }

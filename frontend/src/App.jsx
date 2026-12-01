@@ -4,7 +4,7 @@ import Layout from "./components/Layout/Layout";
 import { ErrorMessage, Loading } from "./components/UI/Feedback";
 import Dashboard from "./pages/Dashboard";
 import Patients from "./pages/Patients";
-import PatientRecord, { NewPatient } from "./pages/PatientRecord";
+import PatientRecord, { NewPatient, SharedPatientReview } from "./pages/PatientRecord";
 import Variants from "./pages/Varients";
 import FamilyTree from "./pages/FamilyTree";
 import Analytics from "./pages/Analytics";
@@ -71,6 +71,7 @@ export default function App() {
             <Route index element={<Dashboard />} />
             <Route path="patients" element={<Patients />} />
             <Route path="patients/new" element={<NewPatient />} />
+            <Route path="patients/review" element={<SharedPatientReview />} />
             <Route path="patients/:id" element={<PatientRecord />} />
             <Route path="variants" element={<Variants />} />
             <Route path="family" element={<FamilyTree />} />

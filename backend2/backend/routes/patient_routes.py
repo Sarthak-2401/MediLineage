@@ -1,23 +1,20 @@
+import re
 from datetime import date
+from secrets import token_hex
 
 from flask import Blueprint, abort, g, request
-from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
 
 from database.db import db
-from models.analysis import GeneticAssessment
-from models.patient import ArchivedPatient, DoctorAccess, FamilyHistory, Measurement, Patient, PatientAccount, PatientInvite
+from models.analysis import DiabetesPrediction, GeneticAssessment
+from models.patient import (
+    MEASUREMENTS, ArchivedPatient, DoctorAccess, FamilyHistory, Measurement, Patient, PatientAccount, PatientReviewId,
+)
 from utils.auth_utils import accessible_patient, record_event, require_user
 from utils.response_utils import int_field, json_object, number_field, text_field
 
 patient_bp = Blueprint("patients", __name__)
 
-MEASUREMENTS = {
-    "glucose": ("Glucose", 1000),
-    "blood_pressure": ("Diastolic blood pressure", 250),
-    "insulin": ("Insulin", 2000),
-    "bmi": ("BMI", 150),
-    "skin_thickness": ("Skin thickness", 150),
-}
 FAMILY_RELATIONSHIPS = {
     "Mother", "Father", "Sibling", "Child", "Maternal grandparent",
     "Paternal grandparent", "Aunt or uncle", "Other relative",
@@ -42,7 +39,6 @@ def record_detail(patient):
     patient_id = patient.id
     return {
         **patient.to_dict(),
-        "has_account": db.session.get(PatientAccount, patient_id) is not None,
         "measurements": [
             row.to_dict() for row in Measurement.query.filter_by(patient_id=patient_id)
             .order_by(Measurement.measured_on.desc(), Measurement.id.desc())
@@ -55,6 +51,21 @@ def record_detail(patient):
             row.to_dict() for row in GeneticAssessment.query.filter_by(patient_id=patient_id)
             .order_by(GeneticAssessment.id.desc())
         ],
+        "diabetes_predictions": [
+            row.to_dict() for row in DiabetesPrediction.query.filter_by(patient_id=patient_id)
+            .order_by(DiabetesPrediction.id.desc())
+        ],
+    }
+
+
+def managed_record(patient):
+    account = db.session.get(PatientAccount, patient.id)
+    review_id = db.session.get(PatientReviewId, patient.id)
+    return {
+        **record_detail(patient),
+        "has_account": account is not None,
+        "patient_username": account.user.username if account and account.user else None,
+        "review_id": review_id.value if review_id else None,
     }
 
 
@@ -97,19 +108,20 @@ def add_patient():
     db.session.flush()
     db.session.add(DoctorAccess(doctor_id=g.user.id, patient_id=patient.id))
     saved(patient.id, "record_created")
-    return {"patient": record_detail(patient)}, 201
+    return {"patient": managed_record(patient)}, 201
 
 
 @patient_bp.get("/me")
 @require_user("patient")
 def my_record():
     account = PatientAccount.query.filter_by(user_id=g.user.id).first_or_404(description="No patient record is linked to your account.")
-    return {"patient": read_record(account.patient_id)}
+    detail = read_record(account.patient_id)
+    return {"patient": {**detail, "has_account": True, "patient_username": g.user.username}}
 
 
-def read_record(patient_id):
+def read_record(patient_id, *, managed=False):
     patient = accessible_patient(patient_id)
-    detail = record_detail(patient)
+    detail = managed_record(patient) if managed else record_detail(patient)
     saved(patient_id, "record_read")
     return detail
 
@@ -117,7 +129,7 @@ def read_record(patient_id):
 @patient_bp.get("/<int:patient_id>")
 @require_user("doctor")
 def get_patient(patient_id):
-    return {"patient": read_record(patient_id)}
+    return {"patient": read_record(patient_id, managed=True)}
 
 
 @patient_bp.put("/<int:patient_id>")
@@ -127,7 +139,55 @@ def update_patient(patient_id):
     for key, value in profile(json_object()).items():
         setattr(patient, key, value)
     saved(patient_id, "profile_updated")
-    return {"patient": record_detail(patient)}
+    return {"patient": managed_record(patient)}
+
+
+@patient_bp.post("/<int:patient_id>/review-id")
+@require_user("doctor")
+def enable_patient_review(patient_id):
+    accessible_patient(patient_id)
+    existing = db.session.get(PatientReviewId, patient_id)
+    if existing:
+        return {"review_id": existing.value}
+
+    review_id = "ML-" + token_hex(16)
+    db.session.add(PatientReviewId(patient_id=patient_id, value=review_id))
+    try:
+        saved(patient_id, "patient_review_enabled")
+    except IntegrityError:
+        db.session.rollback()
+        existing = db.session.get(PatientReviewId, patient_id)
+        if existing:
+            return {"review_id": existing.value}
+        raise
+    return {"review_id": review_id}, 201
+
+
+@patient_bp.delete("/<int:patient_id>/review-id")
+@require_user("doctor")
+def disable_patient_review(patient_id):
+    accessible_patient(patient_id)
+    existing = db.session.get(PatientReviewId, patient_id)
+    if existing:
+        db.session.delete(existing)
+        saved(patient_id, "patient_review_disabled")
+    return {"review_id": None}
+
+
+@patient_bp.post("/review")
+@require_user("doctor")
+def review_patient():
+    raw_id = text_field(json_object(), "review_id", "Patient review ID", 35)
+    if not re.fullmatch(r"ML-[0-9a-f]{32}", raw_id, re.IGNORECASE | re.ASCII):
+        abort(400, "Enter the full patient review ID starting with ML-.")
+    review_id = "ML-" + raw_id[3:].lower()
+    share = PatientReviewId.query.filter_by(value=review_id).first()
+    if not share or db.session.get(ArchivedPatient, share.patient_id):
+        abort(404, "No shared patient record found for that ID.")
+    patient = db.get_or_404(Patient, share.patient_id)
+    detail = record_detail(patient)
+    saved(patient.id, "shared_record_reviewed")
+    return {"patient": detail}
 
 
 @patient_bp.delete("/<int:patient_id>")
@@ -135,7 +195,9 @@ def update_patient(patient_id):
 def archive_patient(patient_id):
     accessible_patient(patient_id)
     db.session.add(ArchivedPatient(patient_id=patient_id))
-    db.session.execute(delete(PatientInvite).where(PatientInvite.patient_id == patient_id))
+    existing = db.session.get(PatientReviewId, patient_id)
+    if existing:
+        db.session.delete(existing)
     saved(patient_id, "record_archived")
     return {"id": patient_id}
 

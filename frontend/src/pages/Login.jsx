@@ -4,9 +4,12 @@ import { ErrorMessage } from "../components/UI/Feedback";
 import { request } from "../utils/api";
 
 export default function Login({ onLogin }) {
-  const [activating, setActivating] = useState(false);
+  const [role, setRole] = useState("patient");
+  const [registering, setRegistering] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const isPatient = role === "patient";
+  const accountType = isPatient ? "Patient" : "Doctor";
 
   async function submit(event) {
     event.preventDefault();
@@ -14,7 +17,8 @@ export default function Login({ onLogin }) {
     setError("");
     setBusy(true);
     try {
-      const { user } = await request(activating ? "/auth/activate" : "/auth/login", { method: "POST", body });
+      const path = registering ? "/auth/register-doctor" : "/auth/login";
+      const { user } = await request(path, { method: "POST", body: { ...body, role } });
       onLogin(user);
     } catch (failure) {
       setError(failure.message);
@@ -22,8 +26,14 @@ export default function Login({ onLogin }) {
     }
   }
 
-  function changeMode(mode) {
-    setActivating(mode);
+  function selectRole(nextRole) {
+    setRole(nextRole);
+    setRegistering(false);
+    setError("");
+  }
+
+  function showRegistration(value) {
+    setRegistering(value);
     setError("");
   }
 
@@ -42,25 +52,34 @@ export default function Login({ onLogin }) {
       </section>
       <section className="login-content" aria-labelledby="auth-title">
         <div className="login-card">
-          <div className="login-switch">
-            <button onClick={() => changeMode(false)} type="button" aria-pressed={!activating} disabled={busy}>Sign in</button>
-            <button onClick={() => changeMode(true)} type="button" aria-pressed={activating} disabled={busy}>Activate account</button>
+          <div className="login-switch" data-role={role} role="group" aria-label="Account type">
+            <button onClick={() => selectRole("patient")} type="button" aria-pressed={isPatient} disabled={busy}>Patient</button>
+            <button onClick={() => selectRole("doctor")} type="button" aria-pressed={!isPatient} disabled={busy}>Doctor</button>
           </div>
-          <h2 id="auth-title">{activating ? "Activate your account" : "Sign in to MediLineage"}</h2>
-          <p className="muted">{activating ? "Enter the invitation code from your doctor." : "Use your doctor or patient account."}</p>
-          <form onSubmit={submit} key={String(activating)} className="form-stack">
-            {activating && <label>Invitation code<input name="code" maxLength={100} autoComplete="off" required /></label>}
-            <label>Username<input name="username" maxLength={80} autoComplete="username" required /></label>
-            {activating && <label>Email<input name="email" type="email" maxLength={120} autoComplete="email" required /></label>}
+          <h2 id="auth-title">{registering ? "Create a doctor account" : accountType + " sign in"}</h2>
+          <p className="muted" id="login-instructions">{registering
+            ? "Register to add patients and review records shared with you."
+            : isPatient
+            ? "Sign in with the account your doctor set up for you to view your own health record."
+            : "Use your doctor account to manage the patient records assigned to you."}</p>
+          <form onSubmit={submit} key={registering ? "registration" : role} className="form-stack" aria-describedby="login-instructions">
+            <label>Username<input name="username" minLength={registering ? 3 : undefined} maxLength={80}
+              autoComplete={"section-" + role + " username"} required /></label>
+            {registering && <label>Email<input name="email" type="email" maxLength={120} autoComplete="email" required /></label>}
             <label>Password
-              <input name="password" type="password" minLength={activating ? 12 : undefined} maxLength={72}
-                autoComplete={activating ? "new-password" : "current-password"} required />
+              <input name="password" type="password" minLength={registering ? 12 : undefined} maxLength={72}
+                autoComplete={registering ? "new-password" : "section-" + role + " current-password"} required />
+              {registering && <small>Use at least 12 characters.</small>}
             </label>
             <ErrorMessage message={error} />
             <button className="button primary login-submit" disabled={busy}>
-              {busy ? "Please wait…" : activating ? "Activate account" : "Sign in"}<ArrowRightIcon aria-hidden="true" />
+              {registering ? (busy ? "Creating account…" : "Create doctor account")
+                : (busy ? "Signing in…" : "Sign in as " + accountType)}<ArrowRightIcon aria-hidden="true" />
             </button>
           </form>
+          {!isPatient && <button className="text-link" type="button" disabled={busy} onClick={() => showRegistration(!registering)}>
+            {registering ? "Back to doctor sign in" : "Register as a doctor"}
+          </button>}
         </div>
       </section>
     </main>
