@@ -1,5 +1,8 @@
+import os
+
 from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.engine import URL
 from tensorflow import keras
 import joblib
 import numpy as np
@@ -7,13 +10,13 @@ import pymysql
 from flask_cors import CORS
 
 app = Flask(__name__)
-CORS(app)  # Allow requests from React
-app.secret_key = "vansh"
+CORS(app, origins=[os.getenv("MEDILINEAGE_LEGACY_ORIGIN", "http://localhost:5173")])
+app.secret_key = os.getenv("MEDILINEAGE_SECRET_KEY")
 
 # ---------------- MySQL connection settings ----------------
-MYSQL_USER = "root"
-MYSQL_PASSWORD = "qwerty"
-MYSQL_HOST = "localhost"
+MYSQL_USER = os.environ["MEDILINEAGE_LEGACY_MYSQL_USER"]
+MYSQL_PASSWORD = os.environ["MEDILINEAGE_LEGACY_MYSQL_PASSWORD"]
+MYSQL_HOST = os.getenv("MEDILINEAGE_LEGACY_MYSQL_HOST", "localhost")
 MYSQL_DB = "sih"
 
 # Ensure DB exists
@@ -24,7 +27,9 @@ conn.commit()
 conn.close()
 
 # Configure SQLAlchemy
-app.config['SQLALCHEMY_DATABASE_URI'] = f"mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}/{MYSQL_DB}"
+app.config["SQLALCHEMY_DATABASE_URI"] = URL.create(
+    "mysql+pymysql", username=MYSQL_USER, password=MYSQL_PASSWORD, host=MYSQL_HOST, database=MYSQL_DB,
+)
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
 
@@ -144,4 +149,4 @@ def update_patient(id):
 
 # ---------------- Run Server ----------------
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host="127.0.0.1")

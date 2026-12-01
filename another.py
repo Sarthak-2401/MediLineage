@@ -1,14 +1,21 @@
-from app12 import Flask, render_template, request
+import os
+
+from flask import Flask, render_template, request
+from sqlalchemy.engine import URL
 from flask_sqlalchemy import SQLAlchemy
 from tensorflow import keras
 import joblib
 import numpy as np
 
 app = Flask(__name__)
-app.secret_key = "vansh"
+app.secret_key = os.getenv("MEDILINEAGE_SECRET_KEY")
 
 # Database config
-app.config['SQLALCHEMY_DATABASE_URI'] = "mysql+pymysql://root:qwerty@localhost/sih"
+app.config["SQLALCHEMY_DATABASE_URI"] = URL.create(
+    "mysql+pymysql", username=os.environ["MEDILINEAGE_LEGACY_MYSQL_USER"],
+    password=os.environ["MEDILINEAGE_LEGACY_MYSQL_PASSWORD"],
+    host=os.getenv("MEDILINEAGE_LEGACY_MYSQL_HOST", "localhost"), database="sih",
+)
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
 
@@ -62,9 +69,9 @@ def home():
         db.session.add(new_patient)
         db.session.commit()
 
-        return render_template("result.html", probability=prediction_prob, outcome=prediction_class)
+        return render_template("result.html", probability=prediction_prob * 100, outcome=prediction_class)
 
     return render_template("form.html")
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host="127.0.0.1")

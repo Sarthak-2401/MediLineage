@@ -1,3 +1,6 @@
+from pathlib import Path
+
+import joblib
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
@@ -6,7 +9,8 @@ from tensorflow import keras
 from tensorflow.keras.callbacks import EarlyStopping
 
 # 1. Load dataset
-df = pd.read_csv("diabetes_dataset.csv")
+ARTIFACT_DIR = Path(__file__).resolve().parent
+df = pd.read_csv(ARTIFACT_DIR / "diabetes_dataset.csv")
 print(df.head())
 print(df.columns)
 
@@ -29,10 +33,8 @@ scaler = StandardScaler()
 X_train = scaler.fit_transform(X_train)
 X_test = scaler.transform(X_test)
 
-import joblib
-
 # Save the fitted scaler
-joblib.dump(scaler, "C:\\Users\\hriti\\OneDrive\\Desktop\\backend\\scaler.save")
+joblib.dump(scaler, ARTIFACT_DIR / "scaler.save")
 
 
 # 7. Build Neural Network
@@ -71,5 +73,5 @@ print("Predicted Class:", 1 if prediction[0][0] > 0.5 else 0)
 
 
 # After training
-nn_model.save("diabetes_model.keras")  # Keras V3 format
+nn_model.save(ARTIFACT_DIR / "diabetes_model.keras")  # Keras V3 format
 

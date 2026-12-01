@@ -1,74 +1,50 @@
-// src/pages/Dashboard.jsx
-import { useEffect } from "react";
-import { useAppDispatch, useAppSelector } from "../store/hooks";
-import { fetchPatients } from "../features/patientsSlice";
-import ChartCard from "../components/UI/ChartCard";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
+import { ArrowRightIcon, ClipboardDocumentListIcon, FingerPrintIcon, PlusIcon, UsersIcon } from "@heroicons/react/24/outline";
+import { EmptyState, ErrorMessage, Loading } from "../components/UI/Feedback";
+import PatientCard from "../components/Patient/PatientCard";
+import { usePatientList } from "../store/hooks";
+import bg from "../assets/bg.jpg";
 
 export default function Dashboard() {
-  const dispatch = useAppDispatch();
-  const navigate = useNavigate();
-
-  const { items: patients, loading } = useAppSelector((s) => s.patients);
-
-  useEffect(() => {
-    dispatch(fetchPatients()); // Load patient data
-  }, [dispatch]);
-
-  const total = patients.length;
-
-  // Mark "high risk" patients (example: condition includes 'serious')
-  const high = patients.filter((p) =>
-    p.condition?.toLowerCase().includes("serious")
-  ).length;
+  const { items, loading, error } = usePatientList();
+  const patients = items.filter((patient) => !patient.archived);
+  const reviewed = patients.filter((patient) => patient.assessment_status);
+  const findings = reviewed.filter((patient) => patient.assessment_status === "finding");
+  const stats = [
+    { label: "Active patients", value: patients.length, icon: UsersIcon, tone: "blue" },
+    { label: "Reviewed patients", value: reviewed.length, icon: FingerPrintIcon, tone: "green" },
+    { label: "Patients with findings", value: findings.length, icon: ClipboardDocumentListIcon, tone: "indigo" },
+  ];
 
   return (
-    <div className="p-6">
-      {/* ✅ Professional Gradient Title */}
-      <h2 className="text-3xl font-extrabold mb-8 bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">
-        {/* 📊 Dashboard */}
-      </h2>
-
-      {loading && <p className="text-gray-500">Loading...</p>}
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {/* Total Patients */}
-        <div className="bg-white rounded-2xl shadow-lg p-6">
-          <h3 className="text-lg font-semibold text-gray-700 mb-2">
-            Total Patients
-          </h3>
-          <div className="text-3xl font-bold text-green-600">{total}</div>
+    <>
+      <section className="overview-hero" style={{ "--overview-image": "url(" + bg + ")" }}>
+        <div>
+          <h1>Patient overview</h1>
+          <p>Manage patient records, track measurements, and review genetic findings.</p>
+          <Link className="button hero-button" to="/patients/new"><PlusIcon aria-hidden="true" /> Add patient</Link>
         </div>
-
-        {/* High Risk Cases */}
-        <div className="bg-white rounded-2xl shadow-lg p-6">
-          <h3 className="text-lg font-semibold text-gray-700 mb-2">
-            High Risk Cases
-          </h3>
-          <div className="text-3xl font-bold text-red-600">{high}</div>
-        </div>
-
-        {/* Quick Actions */}
-        <div className="bg-white rounded-2xl shadow-lg p-6">
-          <h3 className="text-lg font-semibold text-gray-700 mb-4">
-            Quick Actions
-          </h3>
-          <div className="flex flex-col gap-3">
-            <button
-              onClick={() => navigate("/patients")}
-              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium shadow"
-            >
-              ➕ Add Patient
-            </button>
-            <button
-              onClick={() => navigate("/Analytics")}
-              className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium shadow"
-            >
-              ⚡ Run Risk Analysis
-            </button>
-          </div>
-        </div>
+      </section>
+      <div className="stats-grid">
+        {stats.map(({ label, value, icon, tone }) => {
+          const Icon = icon;
+          return <div className="stat-card" key={label}>
+            <div className={"stat-icon " + tone}><Icon aria-hidden="true" /></div>
+            <div><span>{label}</span><strong>{loading || error ? "—" : value}</strong></div>
+          </div>;
+        })}
       </div>
-    </div>
+      <section className="surface">
+        <header className="section-head">
+          <h2>Patient records</h2>
+          <Link className="text-link" to="/patients">View all <ArrowRightIcon aria-hidden="true" /></Link>
+        </header>
+        {loading && <Loading label="Loading patient records…" />}
+        <ErrorMessage message={error} />
+        {!loading && !error && (patients.length
+          ? <div className="record-list">{patients.slice(0, 5).map((patient) => <PatientCard key={patient.id} patient={patient} />)}</div>
+          : <EmptyState icon={ClipboardDocumentListIcon} title="No patient records yet" description="Create a record to save measurements and review variants." />)}
+      </section>
+    </>
   );
 }

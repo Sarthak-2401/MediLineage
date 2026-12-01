@@ -1,20 +1,30 @@
-const API_URL = "http://127.0.0.1:5000";
+let csrfToken = "";
 
-export async function fetchPatients() {
-  const res = await fetch(`${API_URL}/patients`);
-  return await res.json();
-}
+export async function request(path, { method = "GET", body, signal } = {}) {
+  const headers = { Accept: "application/json" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (method !== "GET") headers["X-CSRF-Token"] = csrfToken;
 
-export async function predictPatient(patient) {
-  const res = await fetch(`${API_URL}/predict`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patient),
-  });
-  return await res.json();
-}
+  let response;
+  try {
+    response = await fetch("/api" + path, {
+      method, headers, signal,
+      credentials: "same-origin",
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error("Could not reach MediLineage. Check the connection and try again.");
+  }
 
-export async function deletePatient(id) {
-  const res = await fetch(`${API_URL}/patients/${id}`, { method: "DELETE" });
-  return await res.json();
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) {
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event("medilineage-session-expired"));
+    }
+    throw new Error(data?.error || "MediLineage could not complete this request. Try again.");
+  }
+
+  if (data.csrf_token) csrfToken = data.csrf_token;
+  return data;
 }

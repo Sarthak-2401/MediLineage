@@ -1,6 +1,7 @@
 from database.db import db
 from flask_bcrypt import generate_password_hash, check_password_hash
 
+
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False)
@@ -21,3 +22,9 @@ class User(db.Model):
             "email": self.email,
             "role": self.role,
         }
+
+
+class LoginSession(db.Model):
+    digest = db.Column(db.String(64), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)

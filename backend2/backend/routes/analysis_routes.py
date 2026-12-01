@@ -1,33 +1,23 @@
-from flask import Blueprint, request, jsonify
-from services.ml_model import risk_model   # ✅ Import ML model
+from flask import Blueprint, abort
+
+from database.db import db
+from models.analysis import GeneticAssessment
+from services.analysis_service import review_variants
+from utils.auth_utils import accessible_patient, record_event, require_user
+from utils.response_utils import int_field, json_object
 
 analysis_bp = Blueprint("analysis", __name__)
 
-# Train ML model once when server starts
-@analysis_bp.before_app_request
-def train_model():
-    risk_model.train()
 
-# API to analyze patient risk using ML model
-@analysis_bp.route("/predict", methods=["POST"])
+@analysis_bp.post("/predict")
+@require_user("doctor")
 def analyze_patient():
-    """
-    Expected JSON:
-    {
-        "patient": { "id": 1, "name": "John", "age": 55, "condition": "Diabetes" },
-        "variants": [
-            { "gene": "BRCA1", "risk_level": "High" },
-            { "gene": "TP53", "risk_level": "Moderate" }
-        ]
-    }
-    """
-    data = request.json
-    patient = data.get("patient")
-    variants = data.get("variants", [])
-
-    if not patient:
-        return jsonify({"error": "Missing patient data"}), 400
-
-    # Call ML model for prediction
-    result = risk_model.predict(patient, variants)
-    return jsonify({"prediction": result}), 200
+    patient_id = int_field(json_object(), "patient_id", "Patient ID", 1, 2_147_483_647)
+    patient = accessible_patient(patient_id)
+    if not patient.variants:
+        abort(422, "Add at least one variant from a lab report before running a genetic review.")
+    assessment = GeneticAssessment(patient_id=patient_id, result=review_variants(patient.variants))
+    db.session.add(assessment)
+    record_event(patient_id, "genetic_review_saved")
+    db.session.commit()
+    return {"assessment": assessment.to_dict()}, 201

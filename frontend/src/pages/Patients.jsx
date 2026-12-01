@@ -1,60 +1,64 @@
-// src/pages/Patients.jsx
-import { useEffect, useState } from "react";
-import { useAppDispatch, useAppSelector } from "../store/hooks";
-import { fetchPatients, removePatient } from "../features/patientsSlice";
-import PatientForm from "../components/Patient/PatientForm";
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { ClipboardDocumentListIcon, MagnifyingGlassIcon, PlusIcon } from "@heroicons/react/24/outline";
 import PatientCard from "../components/Patient/PatientCard";
+import { EmptyState, ErrorMessage, Loading } from "../components/UI/Feedback";
+import { usePatientList } from "../store/hooks";
+import { useAction } from "../utils/actions";
+import { request } from "../utils/api";
 
-export default function Patients() {
-  const dispatch = useAppDispatch();
-  const { items: patients, loading } = useAppSelector((s) => s.patients);
-
-  const [editingPatient, setEditingPatient] = useState(null);
-
-  useEffect(() => {
-    dispatch(fetchPatients());
-  }, [dispatch]);
-
-  const handleDelete = (id) => dispatch(removePatient(id));
-  const handleEdit = (patient) => setEditingPatient(patient);
-  const handleFormClose = () => {
-    setEditingPatient(null);
-    dispatch(fetchPatients());
-  };
+export function PatientDirectory({ tab, includeArchived = false }) {
+  const [query, setQuery] = useState("");
+  const { items, loading, error, refresh } = usePatientList(includeArchived);
+  const action = useAction();
+  const filter = query.trim().toLowerCase();
+  const matches = items.filter((patient) => (includeArchived || !patient.archived) &&
+    (!filter || patient.name.toLowerCase().includes(filter) || String(patient.id) === filter));
 
   return (
-    <div className="p-6">
-      <h2 className="text-3xl font-bold text-white mb-6">Diabetes Patients</h2>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Form Column */}
-        <div className="lg:col-span-1">
-          <div className="bg-white bg-opacity-10 p-6 rounded-2xl shadow-lg">
-            <h3 className="text-lg font-semibold text-white mb-3">
-              {editingPatient ? "Edit Patient" : "Add Patient"}
-            </h3>
-            <PatientForm patient={editingPatient} onClose={handleFormClose} />
-          </div>
+    <section className="surface directory">
+      <label className="search-field">
+        <MagnifyingGlassIcon aria-hidden="true" />
+        <input type="search" placeholder="Search by name or record ID" value={query}
+          aria-label="Search by name or record ID" onChange={(event) => setQuery(event.target.value)} />
+      </label>
+      {loading && <Loading label="Loading patient records…" />}
+      <ErrorMessage message={error || action.error} />
+      {error && <button className="button secondary" onClick={() => action.run(refresh)}>Retry</button>}
+      {!loading && !error && (matches.length ? (
+        <div className="record-list">
+          {matches.map((patient) => patient.archived ? (
+            <div className="record-item archived-row" key={patient.id}>
+              <span className="record-label"><strong>{patient.name}</strong><small>Record #{patient.id} · Archived</small></span>
+              <button className="button secondary" disabled={action.busy} onClick={() => action.run(async () => {
+                await request("/patients/" + patient.id + "/restore", { method: "POST" });
+                await refresh();
+              })}>Restore</button>
+            </div>
+          ) : <PatientCard patient={patient} tab={tab} key={patient.id} />)}
         </div>
+      ) : (
+        <EmptyState icon={ClipboardDocumentListIcon}
+          title={filter ? "No matching records" : "No patient records yet"}
+          description={filter ? "Try searching for a different name or ID." : "Add a patient to create a record."} />
+      ))}
+    </section>
+  );
+}
 
-        {/* Cards Column */}
-        <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {loading && <div className="text-gray-300">Loading...</div>}
-
-          {patients.map((p) => (
-            <PatientCard
-              key={p.id}
-              patient={p}
-              onDelete={handleDelete}
-              onEdit={handleEdit}
-            />
-          ))}
-
-          {patients.length === 0 && !loading && (
-            <div className="text-gray-300 mt-4">No patients yet.</div>
-          )}
-        </div>
+export default function Patients() {
+  const [includeArchived, setIncludeArchived] = useState(false);
+  return (
+    <>
+      <header className="page-heading">
+        <div><h1>Patients</h1><p>Find and manage the records assigned to you.</p></div>
+        <Link to="/patients/new" className="button primary"><PlusIcon aria-hidden="true" /> Add patient</Link>
+      </header>
+      <div className="directory-options">
+        <label className="checkbox-label"><input type="checkbox" checked={includeArchived}
+          onChange={(event) => setIncludeArchived(event.target.checked)} /> Include archived records</label>
       </div>
-    </div>
+      <PatientDirectory includeArchived={includeArchived} />
+    </>
   );
 }
